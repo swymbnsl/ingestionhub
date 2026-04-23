@@ -1,0 +1,9 @@
+node_modules/
+.next/
+.env.local
+.env
+dist/
+/tmp/ingestionhub-runs/
+*.yaml
+!connectors/**/*.yaml
+prisma/migrations/*/migration.sql

@@ -1,0 +1,268 @@
+# IngestionHub Phase 1 — Implementation Walkthrough
+
+## What Was Built
+
+The complete Phase 1 MVP of IngestionHub — a no-code visual connector builder for OpenMetadata pipelines.
+
+### Tech Stack
+- **Next.js 16.2.4** with App Router + Turbopack
+- **Prisma 5** + PostgreSQL
+- **React Flow (@xyflow/react)** for the visual pipeline builder
+- **Zustand** for client-side state (builder, mappings, workspace)
+- **Zod v4** for server + client validation
+- **BullMQ + IORedis** for background job queue
+- **NextAuth v5** (beta) for OAuth + credentials auth
+- **TanStack Query v5** for server state management
+- **Sonner** for toast notifications
+- **Lucide React** for icons
+
+---
+
+## File Structure
+
+```
+ingestionhub/
+├── src/
+│   ├── app/
+│   │   ├── (auth)/login/page.tsx         # Login page (OAuth + credentials)
+│   │   ├── (dashboard)/
+│   │   │   ├── layout.tsx                # Sidebar + Topbar shell
+│   │   │   ├── dashboard/page.tsx        # Stats + recent runs
+│   │   │   ├── pipelines/
+│   │   │   │   ├── page.tsx             # Pipeline card grid
+│   │   │   │   ├── new/page.tsx         # Source picker
+│   │   │   │   └── [id]/page.tsx        # Pipeline detail
+│   │   │   ├── builder/[id]/page.tsx    # Visual pipeline builder
+│   │   │   ├── monitor/page.tsx         # Run history + logs
+│   │   │   ├── marketplace/page.tsx     # (placeholder)
+│   │   │   └── settings/
+│   │   │       ├── page.tsx
+│   │   │       └── openmetadata/page.tsx
+│   │   ├── api/                          # 11 API routes
+│   │   └── globals.css                   # Dark theme design system
+│   ├── components/
+│   │   ├── layout/ (Sidebar, Topbar, Providers)
+│   │   ├── builder/
+│   │   │   ├── PipelineCanvas.tsx
+│   │   │   ├── BuilderToolbar.tsx
+│   │   │   ├── NodePalette.tsx
+│   │   │   ├── ConfigDrawer.tsx
+│   │   │   ├── nodes/ (SourceNode, TransformNode, DestinationNode)
+│   │   │   └── config-forms/ (Postgres, RestApi, OpenMetadata)
+│   │   ├── field-mapper/ (FieldMapper, destSchema)
+│   │   └── monitor/ (RunStatusBadge)
+│   ├── lib/ (prisma, auth, redis, queue, encryption, openmetadata, validations, utils)
+│   ├── store/ (builderStore, mappingStore, workspaceStore)
+│   ├── types/ (pipeline, builder, connector)
+│   └── workers/pipelineRunner.ts
+├── python/
+│   ├── runner.py                         # OM ingestion runner
+│   └── requirements.txt
+├── scripts/seed.ts                       # Demo data seeder
+├── prisma/schema.prisma                  # Full DB schema
+└── docker-compose.yml
+```
+
+---
+
+## How to Start the App
+
+### Prerequisites
+- Node.js v20+
+- PostgreSQL
+- Redis (optional — pipelines gracefully degrade without it)
+- Docker (if using docker-compose)
+
+### Option A: Docker Compose (recommended)
+```bash
+docker compose up -d
+npx prisma migrate dev --name init
+npm run seed
+npm run dev
+```
+
+### Option B: Local Services
+```bash
+# Start Postgres manually and create the database:
+createdb ingestionhub
+createuser ingestionhub
+
+# Update .env.local with your connection string
+# Then:
+npx prisma migrate dev --name init
+npm run seed
+npm run dev
+```
+
+### App URLs
+- **App**: http://localhost:3000
+- **Demo Login**: `demo@ingestionhub.dev` / `password123`
+- **Prisma Studio**: `npm run db:studio`
+
+### Optional: Start the BullMQ Worker (for real runs)
+```bash
+npm run workers
+```
+
+---
+
+## Feature Highlights
+
+### Visual Pipeline Builder (`/builder/[id]`)
+- React Flow canvas with drag-and-drop nodes
+- Node palette: Sources (Postgres, REST API), Transforms, OpenMetadata destination
+- Right-panel config drawer for selected nodes
+- Two tabs: **Pipeline Builder** (visual canvas) + **Field Mapper**
+
+### Field Mapper
+- Auto-map: fuzzy-matches source fields to OM destination fields
+- Manual mapping: dropdown selectors per row
+- Live schema fetching from configured source
+
+### Monitor (`/monitor`)
+- Auto-refreshing run history table
+- Expandable log viewer per run
+- Status filtering (all/running/success/failed/queued)
+
+### Settings (`/settings/openmetadata`)
+- OM server URL + PAT/OAuth configuration
+- One-click test connection with version info
+
+---
+
+## Architecture Notes
+
+### Credential Security
+All passwords/tokens in `sourceConfig` are encrypted with AES-256-GCM before storage. The encryption key is set in `.env.local` as `ENCRYPTION_KEY`.
+
+### Pipeline Run Flow
+```
+UI → POST /api/pipelines/[id]/run
+  → Creates PipelineRun record (status: queued)
+  → enqueuePipelineRun() → BullMQ → Redis
+  → Worker picks up job
+  → Generates OpenMetadata YAML config
+  → Spawns python/runner.py
+  → Runner uses openmetadata-ingestion SDK (or simulates)
+  → Updates PipelineRun with status/logs/rowsIngested
+```
+
+### Without Redis
+The run trigger API gracefully degrades: if Redis isn't available, it marks the run as `failed` with a message "Queue service unavailable".
+
+---
+
+## What Remains in Phase 1
+
+> Phase 1 goal (from spec): **Working demo with one complete flow** — connect Postgres → map schema → ingest → see table in OpenMetadata.
+
+### Phase 1 Checklist vs Current State
+
+| # | Requirement (from spec) | Status | Gap |
+|---|---|---|---|
+| 1 | Next.js app scaffold with Auth (Google OAuth) | ✅ Done | — |
+| 2 | Workspace + OpenMetadata config settings page (with test connection) | ✅ Done | — |
+| 3 | Pipeline builder: React Flow canvas with Postgres source + OM destination node | ✅ Done | — |
+| 4 | PostgreSQL config form (host, port, database, user, password) | ✅ Done | — |
+| 5 | Field mapper: **drag-to-map** for Postgres columns → OM Table fields | ⚠️ Partial | Currently uses dropdowns, not drag-and-drop |
+| 6 | YAML generator for Postgres → OpenMetadata ingestion | ✅ Done | In `pipelineRunner.ts` |
+| 7 | Python runner: execute ingestion and return status | ✅ Done | `python/runner.py` |
+| 8 | Manual run trigger + **live polling for status** | ⚠️ Partial | Trigger works; no per-run polling UI on builder page |
+| 9 | Basic run history table | ✅ Done | Monitor page + pipeline detail |
+| 10 | **End-to-end demo**: connect Postgres → map → ingest → see result in OM | ❌ Not verified | Needs DB migration + Redis + live OM instance |
+
+---
+
+### Gap 1 — Drag-to-Map Field Mapper
+
+**What the spec says:** "Drag a source field to an OM field to create a mapping"
+
+**What's built:** The field mapper uses `<select>` dropdowns for source and destination field selection. Auto-map (fuzzy match) works. `@dnd-kit/core` is already installed as a dependency.
+
+**What's needed:**
+- Replace or augment the dropdown rows with draggable source field cards (left panel)
+- Droppable destination field slots (right panel)
+- Drop event creates a mapping row automatically
+
+**Files to change:**
+- `src/components/field-mapper/FieldMapper.tsx` — add dnd-kit context + draggable/droppable zones
+
+---
+
+### Gap 2 — Live Run Status Polling on Builder Page
+
+**What the spec says:** "Client polls `GET /api/runs/:runId` every 2s"
+
+**What's built:** The monitor page auto-refreshes all pipelines every 5s. But after clicking **Run Now** on the builder toolbar, there's no visual indicator of the run's live progress on that page — just a toast.
+
+**What's needed:**
+- After triggering a run, store the `runId` in component state
+- Poll `GET /api/runs/:runId` in a `useQuery` with `refetchInterval: 2000` while status is `running` or `queued`
+- Show a live status chip + log preview at the bottom of the builder page
+
+**Files to change:**
+- `src/components/builder/BuilderToolbar.tsx` — add run state + polling
+- Optionally: a new `RunStatusBar.tsx` component below the canvas
+
+---
+
+### Gap 3 — Zero-Config Start (UX)
+
+**What the spec says:** "First-time user flow → connect OM server → pick source → builder opens with nodes **pre-placed and connected**, ready to configure"
+
+**What's built:** The builder opens with an empty canvas. The user must manually drag nodes from the palette.
+
+**What's needed:**
+- When a pipeline is first created (no `flowJson`), auto-populate the canvas with:
+  - A source node (positioned left) matching the chosen `sourceType`
+  - An edge connecting source → destination
+  - A destination node (positioned right) with `omEntityType: "Table"`
+- This gives users an immediate "fill in the blanks" experience instead of a blank canvas
+
+**Files to change:**
+- `src/app/(dashboard)/builder/[id]/page.tsx` — detect empty flow on load and seed default nodes
+
+---
+
+### Gap 4 — Database Migration (Blocker for Demo)
+
+The database schema exists in `prisma/schema.prisma` but **the migration has not been run**. Nothing will persist without this step.
+
+**Required one-time setup:**
+```bash
+# Start Postgres (via docker compose or local service)
+docker compose up -d postgres redis
+
+# Run migration
+npx prisma migrate dev --name init
+
+# Seed demo data
+npm run seed
+```
+
+**Then verify:**
+```bash
+npm run dev           # App at http://localhost:3000
+npm run workers       # BullMQ worker (separate terminal)
+```
+
+---
+
+### Priority Order to Complete Phase 1
+
+1. **[Blocker]** Run DB migration + seed → verifies everything works end-to-end
+2. **[High]** Auto-populate canvas nodes on new pipeline (Gap 3) — needed for demo UX
+3. **[High]** Live run polling on builder page (Gap 2) — needed to show the run completing
+4. **[Medium]** Drag-to-map field mapper (Gap 1) — spec requirement, but dropdowns work for the demo
+
+---
+
+## What Remains (Phase 2+)
+
+- [ ] Real-time log streaming (SSE/WebSocket)
+- [ ] Cron scheduling (cron-builder UI + node-cron)
+- [ ] Additional connectors (MySQL, MongoDB, S3, Airtable)
+- [ ] Marketplace connector registry
+- [ ] Multitenancy / workspace switching
+- [ ] Connector SDK for community contributions
+- [ ] Python `custom_connector_base.py` for custom sources
